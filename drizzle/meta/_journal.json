@@ -36,6 +36,13 @@
       "when": 1789161539179,
       "tag": "0004_nosy_rumiko_fujikawa",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797018798994,
+      "tag": "0005_ambiguous_slyde",
+      "breakpoints": true
     }
   ]
 }

@@ -102,3 +102,26 @@ test('password limits and login throttling are enforced',async()=>{
  assert.equal((await call('/api/auth/login','POST',{email:'x@test.example',password:'unknown long password'},null)).status,429);
  sqlite.close();
 });
+test('scale readings carry the scale id and the devices page shows each tablet\'s latest scale',async()=>{
+ const {sqlite,call,data}=await fixture();await data('/api/admin/setup','POST',{code:'test-setup'});
+ const {kitchen}=await data('/api/admin/kitchens','POST',{name:'مطبخ الموازين'});
+ const invite=await data('/api/admin/invites','POST',{kitchenId:kitchen.id});await data('/api/auth/activate','POST',{code:invite.code,email:'manager@test.example',password:'a long test password'},'manager');
+ const device=await data('/api/devices','POST',{name:'محطة الغسيل'},'manager');
+ const cookie=(await call('/api/station/pair','POST',{code:device.code},null)).headers.get('set-cookie').split(';')[0];
+ const base={food:'rice',stage:'buffet',reason:'overproduction',meal:'lunch',weight:1.25,source:'scale'};
+ const at=minutes=>new Date(Date.now()-minutes*60000).toISOString();
+ const saved=await data('/api/station/records','POST',{...base,id:'scale-new',timestamp:at(5),scaleId:'Mawazin-A1B2'},null,cookie);
+ assert.equal(saved.record.scaleId,'Mawazin-A1B2');
+ // An older record synced late must not replace the newer scale.
+ await data('/api/station/records','POST',{...base,id:'scale-old',timestamp:at(60),scaleId:'Mawazin-0000'},null,cookie);
+ await data('/api/station/records','POST',{...base,id:'scale-unnamed',timestamp:at(1)},null,cookie);
+ const manual=await data('/api/station/records','POST',{...base,id:'manual-one',timestamp:at(1),source:'manual',scaleId:'Mawazin-FFFF'},null,cookie);
+ assert.equal(manual.record.scaleId,null,'only scale readings keep a scale id');
+ assert.equal((await call('/api/station/records','POST',{...base,id:'bad-scale',timestamp:at(1),scaleId:'x; DROP'},null,cookie)).status,400);
+ const listed=(await data('/api/devices','GET',null,'manager')).devices.find(d=>d.id===device.id);
+ assert.equal(listed.last_scale,'Mawazin-A1B2');
+ assert.equal(listed.last_scale_at,saved.record.timestamp);
+ const rows=(await data('/api/records','GET',null,'manager')).records;
+ assert.deepEqual(Object.fromEntries(rows.map(r=>[r.id,r.scaleId])),{'scale-new':'Mawazin-A1B2','scale-old':'Mawazin-0000','scale-unnamed':null,'manual-one':null});
+ sqlite.close();
+});

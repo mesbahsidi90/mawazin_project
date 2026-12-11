@@ -14,3 +14,13 @@ test('service worker never caches API or authentication routes',()=>{
   assert.ok(!sw.includes("'/api/"));
   assert.ok(sw.includes("redirect:'error'"));
 });
+test('every frontend module is bundled into the Worker and cached for offline use',()=>{
+  const sw=readFileSync('dist/sw.js','utf8'), build=readFileSync('scripts/build.mjs','utf8');
+  const modules=new Set(['app.js']);
+  for(const name of modules) for(const match of readFileSync('dist/'+name,'utf8').matchAll(/from '\.\/([^']+)'/g)) modules.add(match[1]);
+  assert.ok(modules.has('scale.js'));
+  for(const name of modules) {
+    assert.ok(sw.includes(`'/${name}'`),`sw.js SHELL is missing ${name}`);
+    assert.ok(build.includes(`'${name}':`),`build.mjs is missing ${name}`);
+  }
+});

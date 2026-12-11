@@ -155,8 +155,9 @@
               </div>
 
               <details class="weight-options"><summary>مصدر الوزن وخيارات الميزان</summary>
-              <label class="input-label"><span>طريقة الإدخال</span><select id="inputMode"><option value="manual">وزن يدوي من ميزان خارجي</option><option value="simulator">محاكي — بيانات اختبار</option></select></label>
+              <label class="input-label"><span>طريقة الإدخال</span><select id="inputMode"><option value="manual">وزن يدوي من ميزان خارجي</option><option value="bluetooth">ميزان موازين عبر Bluetooth</option><option value="simulator">محاكي — بيانات اختبار</option></select></label>
               <div class="scale-actions">
+                <button class="button primary" id="scaleConnect" type="button" hidden>ربط الميزان</button>
                 <button class="button ghost" id="tareButton" type="button">تصفير الميزان</button>
                 <button class="text-button" data-view-target="simulator" type="button">
                   افتح المحاكي
@@ -174,7 +175,7 @@
                     <span>كغ</span>
                   </div>
                   <div class="weight-meta">
-                    <span>قراءة محاكية وليست جهازًا حقيقيًا</span>
+                    <span id="scaleSourceNote">قراءة محاكية وليست جهازًا حقيقيًا</span>
                     <span id="lastSignal">الآن</span>
                   </div>
                 </div>
@@ -438,7 +439,7 @@
               <label class="input-label"><span>إلى تاريخ</span><input id="reportEnd" type="date" required /></label>
               <label class="input-label"><span>الصنف</span><select id="reportFood"></select></label>
               <label class="input-label"><span>المرحلة</span><select id="reportStage"></select></label>
-              <label class="input-label"><span>المصدر</span><select id="reportSource"><option value="manual">قياسات يدوية</option><option value="simulator">المحاكي فقط</option><option value="">كل المصادر</option></select></label>
+              <label class="input-label"><span>المصدر</span><select id="reportSource"><option value="measured">قياسات حقيقية (يدوي + ميزان)</option><option value="manual">يدوي فقط</option><option value="scale">ميزان موازين فقط</option><option value="simulator">المحاكي فقط</option><option value="">كل المصادر</option></select></label>
               <button class="button primary" type="submit">تطبيق الفلاتر</button>
             </form>
             <p id="reportError" class="error-text" role="alert"></p>

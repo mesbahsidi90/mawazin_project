@@ -1,6 +1,6 @@
 import {build} from 'esbuild';
 import {readFile,mkdir,writeFile,cp} from 'node:fs/promises';
-const files={'index.html':'text/html; charset=utf-8','styles.css':'text/css; charset=utf-8','app.js':'application/javascript; charset=utf-8','domain.js':'application/javascript; charset=utf-8','outbox.js':'application/javascript; charset=utf-8','sw.js':'application/javascript; charset=utf-8'};
+const files={'index.html':'text/html; charset=utf-8','styles.css':'text/css; charset=utf-8','app.js':'application/javascript; charset=utf-8','domain.js':'application/javascript; charset=utf-8','outbox.js':'application/javascript; charset=utf-8','scale.js':'application/javascript; charset=utf-8','sw.js':'application/javascript; charset=utf-8'};
 files['admin.html']='text/html; charset=utf-8';files['admin.js']='application/javascript; charset=utf-8';
 const assets={};
 files['food-images.css']='text/css; charset=utf-8';

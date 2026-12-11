@@ -70,7 +70,7 @@ export async function access(request,env,url) {
   if(!kitchen)return reply({error:'اطلب رمز تفعيل مطبخك من الأدمن'},403);
   if(url.pathname==='/api/kitchen'&&request.method!=='GET')return reply({error:'إنشاء المطابخ من لوحة الأدمن فقط'},403);
   if(url.pathname==='/api/devices'&&request.method==='GET') {
-    const rows=await db.prepare('SELECT id,name,status,created_at,last_seen,last_sync,pair_expires FROM kitchen_devices WHERE kitchen_id=? ORDER BY created_at DESC').bind(kitchen.id).all();return reply({devices:rows.results});
+    const rows=await db.prepare('SELECT id,name,status,created_at,last_seen,last_sync,last_scale,last_scale_at,pair_expires FROM kitchen_devices WHERE kitchen_id=? ORDER BY created_at DESC').bind(kitchen.id).all();return reply({devices:rows.results});
   }
   if(url.pathname==='/api/devices'&&request.method==='POST') {
     const {name}=await input(request),code=secret(),id=crypto.randomUUID(),expiresAt=now+600000;
