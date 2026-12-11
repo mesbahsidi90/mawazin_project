@@ -28,7 +28,7 @@ export function validateSettings(input) {
 }
 export function validateRecord(input, settings=defaultSettings) {
   if (!input || typeof input.id!=='string' || !/^[a-zA-Z0-9-]{1,100}$/.test(input.id)) throw new Error('معرف السجل غير صالح');
-  for (const [key, allowed] of Object.entries({food:Object.keys(settings.unitPrices),stage:['prep','surplus','buffet','plates','storage'],reason:['overproduction','portion','spoilage','prep_error','quality','unavoidable'],meal:['breakfast','lunch','dinner'],source:['manual','simulator']})) {
+  for (const [key, allowed] of Object.entries({food:Object.keys(settings.unitPrices),stage:['prep','surplus','buffet','plates','storage'],reason:['overproduction','portion','spoilage','prep_error','quality','unavoidable'],meal:['breakfast','lunch','dinner'],source:SOURCES})) {
     if (!allowed.includes(input[key])) throw new Error(`قيمة غير صالحة: ${key}`);
   }
   if (!Number.isFinite(input.weight) || input.weight<0.02 || input.weight>20) throw new Error('الوزن المسموح من 0.020 إلى 20 كغ');
@@ -39,10 +39,15 @@ export function validateRecord(input, settings=defaultSettings) {
   const unitCost=settings.unitPrices[input.food];
   return {id:input.id,timestamp:new Date(time).toISOString(),food:input.food,stage:input.stage,reason:input.reason,meal:input.meal,source:input.source,weight,unitCost,cost:Math.round(weight*unitCost),note:input.note??''};
 }
+// manual: typed from any scale; scale: read from a paired Mawazin scale; simulator: test data.
+// The device declares the source; the server cannot prove a weight came from hardware.
+export const SOURCES=['manual','scale','simulator'];
+export const MEASURED_SOURCES=['manual','scale'];
+const sourceMatches=(source,filter)=>!filter || (filter==='measured'?MEASURED_SOURCES.includes(source):source===filter);
 export function filterRecords(rows, filters={}) {
   return rows.filter(row => {
     const day=dayKey(row.timestamp);
-    return (!filters.start || day>=filters.start) && (!filters.end || day<=filters.end) && (!filters.food || row.food===filters.food) && (!filters.stage || row.stage===filters.stage) && (!filters.source || row.source===filters.source);
+    return (!filters.start || day>=filters.start) && (!filters.end || day<=filters.end) && (!filters.food || row.food===filters.food) && (!filters.stage || row.stage===filters.stage) && sourceMatches(row.source,filters.source);
   });
 }
 export function csvText(rows) {
@@ -59,7 +64,7 @@ export function validateService(input) {
 }
 export function serviceMetrics(records, services) {
   const keys=new Set(services.map(s=>s.date+'|'+s.meal));
-  const covered=records.filter(r=>r.source==='manual'&&keys.has(dayKey(r.timestamp)+'|'+r.meal));
+  const covered=records.filter(r=>MEASURED_SOURCES.includes(r.source)&&keys.has(dayKey(r.timestamp)+'|'+r.meal));
   const waste=covered.reduce((s,r)=>s+r.weight,0), meals=services.reduce((s,r)=>s+r.meals,0), production=services.reduce((s,r)=>s+r.productionKg,0);
-  return {waste,meals,production,gramsPerMeal:meals>0?waste*1000/meals:null,wastePercent:production>0?waste*100/production:null,excluded:records.filter(r=>r.source==='manual'&&!keys.has(dayKey(r.timestamp)+'|'+r.meal)).length};
+  return {waste,meals,production,gramsPerMeal:meals>0?waste*1000/meals:null,wastePercent:production>0?waste*100/production:null,excluded:records.filter(r=>MEASURED_SOURCES.includes(r.source)&&!keys.has(dayKey(r.timestamp)+'|'+r.meal)).length};
 }

@@ -32,3 +32,15 @@ test('service metrics use matching meals and exclude simulator and uncovered was
  assert.equal(serviceMetrics([r],[{...totals[0],meals:0,productionKg:0}]).gramsPerMeal,null);
  assert.throws(()=>validateService({...totals[0],date:'2026-02-30',revision:0}));
 });
+
+test('scale is a measured source alongside manual; simulator is not', async () => {
+  const {validateRecord,filterRecords,serviceMetrics,MEASURED_SOURCES}=await import('../dist/domain.js');
+  assert.deepEqual(MEASURED_SOURCES,['manual','scale']);
+  assert.equal(validateRecord({...record,source:'scale'}).source,'scale');
+  const rows=[record,{...record,id:'s',source:'scale'},{...record,id:'x',source:'simulator'}];
+  assert.deepEqual(filterRecords(rows,{source:'measured'}).map(r=>r.id),['test-1','s']);
+  assert.deepEqual(filterRecords(rows,{source:'scale'}).map(r=>r.id),['s']);
+  assert.equal(filterRecords(rows,{source:''}).length,3);
+  const totals=[{date:'2026-01-04',meal:'lunch',meals:10,productionKg:100,revision:1}];
+  assert.equal(serviceMetrics(rows,totals).waste,6.5);
+});

@@ -1,6 +1,6 @@
-import {defaultCatalog,validateService,serviceMetrics,defaultSettings,validateSettings,validateRecord,escapeHtml,dayKey,filterRecords,csvText} from './domain.js';
+import {MEASURED_SOURCES,defaultCatalog,validateService,serviceMetrics,defaultSettings,validateSettings,validateRecord,escapeHtml,dayKey,filterRecords,csvText} from './domain.js';
 import {queueList,queueWrite,queueRemove} from './outbox.js';
-import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
+import {createScale,createSimulatorDriver,createBluetoothDriver,isBluetoothSupported,MAX_SCALE_KG} from './scale.js';
 (() => {
   "use strict";
   let kitchen=null;
@@ -66,10 +66,16 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     second: "2-digit"
   });
 
-  // The simulator is the only driver for now; a hardware driver plugs in through scaleHub.use().
+  // The worker screen follows scaleHub; the input mode decides which driver feeds it.
   const simulator = createSimulatorDriver({ initialWeight: DEFAULT_WEIGHT });
+  const bluetoothScale = createBluetoothDriver();
   const scaleHub = createScale(simulator);
   let scale = scaleHub.state;
+  // After a scale reading is saved, the next one waits until the load is lifted off, so one tray is not recorded twice.
+  let awaitingUnload = false;
+  const SOURCE_FOR_MODE = { manual: 'manual', bluetooth: 'scale', simulator: 'simulator' };
+  const SOURCE_LABELS = { manual: 'يدوي', scale: 'ميزان', simulator: 'محاكي' };
+  const INPUT_MODE_KEY = 'mawazin-input-mode';
 
   let records = [];
   let account = null, demo = false, pending = [], syncing = false, submitting = false;
@@ -266,10 +272,10 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     if(!servicesReady){$('#serviceMetrics').textContent='مؤشرات الوجبات غير متاحة حتى تحميل إجماليات الوجبات من الإعدادات.';return;}
     const totals=services.filter(x=>x.date>=filters.start&&x.date<=filters.end);
     const pendingIds=new Set(pending.map(r=>r.id));
-    const rows=filterRecords(records,{start:filters.start,end:filters.end,source:'manual'}).filter(r=>!pendingIds.has(r.id));
+    const rows=filterRecords(records,{start:filters.start,end:filters.end,source:'measured'}).filter(r=>!pendingIds.has(r.id));
     const m=serviceMetrics(rows,totals);
     $('#serviceMetrics').textContent=!totals.length?'لا توجد إجماليات وجبات لهذه الفترة. أضفها من الإعدادات.':
-      `مؤشرات المطبخ للفترة كاملة، لجميع الأصناف والمراحل، من القياسات اليدوية المؤكدة فقط: ${totals.length} خدمة مسجلة، ${m.meals} وجبة، ${m.production.toFixed(1)} كغ إنتاج. الهدر: ${m.gramsPerMeal===null?'غير محسوب (عدد الوجبات صفر)':m.gramsPerMeal.toFixed(1)+' غ/وجبة'}، ${m.wastePercent===null?'نسبة الإنتاج غير محسوبة (الإنتاج صفر)':m.wastePercent.toFixed(1)+'% من الإنتاج'}. ${m.excluded} سجل خارج الخدمات المسجلة؛ ${pending.filter(r=>dayKey(r.timestamp)>=filters.start&&dayKey(r.timestamp)<=filters.end).length} معلّق مستبعد. أدخل كل الخدمات وسجّل الهدر كاملًا لتكون المقارنة ممثلة.`;
+      `مؤشرات المطبخ للفترة كاملة، لجميع الأصناف والمراحل، من القياسات الحقيقية المؤكدة فقط (يدوي وميزان): ${totals.length} خدمة مسجلة، ${m.meals} وجبة، ${m.production.toFixed(1)} كغ إنتاج. الهدر: ${m.gramsPerMeal===null?'غير محسوب (عدد الوجبات صفر)':m.gramsPerMeal.toFixed(1)+' غ/وجبة'}، ${m.wastePercent===null?'نسبة الإنتاج غير محسوبة (الإنتاج صفر)':m.wastePercent.toFixed(1)+'% من الإنتاج'}. ${m.excluded} سجل خارج الخدمات المسجلة؛ ${pending.filter(r=>dayKey(r.timestamp)>=filters.start&&dayKey(r.timestamp)<=filters.end).length} معلّق مستبعد. أدخل كل الخدمات وسجّل الهدر كاملًا لتكون المقارنة ممثلة.`;
   }
   function initializeWorkstation() {
     setWorkerStep(1);
@@ -362,43 +368,42 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function displayReading() {
-    if (!scale.connected) return "---.---";
-    return scale.displayWeight.toFixed(3);
-  }
+  const statusFor = (state) => !state.connected ? "لا توجد إشارة" : state.fault === 'overload' ? "حمولة زائدة" : state.fault === 'sensor' ? "خطأ في حسّاس الميزان" : state.stable ? "قراءة مستقرة" : "القراءة تتحرك";
+  const readingFor = (state) => state.connected ? state.displayWeight.toFixed(3) : "---.---";
+  const paintPill = (pill, connected) => {
+    pill.classList.toggle("online", connected);
+    pill.classList.toggle("offline", !connected);
+    pill.innerHTML = `<span class="pulse-dot" aria-hidden="true"></span>${connected ? "متصل" : "غير متصل"}`;
+  };
 
   function renderScale() {
-    const weightText = displayReading();
-    $("#liveWeight").textContent = weightText;
-    $("#simWeight").textContent = weightText;
-    $("#rangeValue").textContent = `${scale.weight.toFixed(3)} كغ`;
-    $("#weightRange").value = String(scale.weight);
-    const percentage = Math.min(100, Math.max(0, (scale.weight / MAX_SCALE_KG) * 100));
+    // Worker screen: whichever driver is active.
+    $("#liveWeight").textContent = readingFor(scale);
+    $("#weightStatus").textContent = awaitingUnload && scale.connected ? "ارفع الحمولة قبل القياس التالي" : statusFor(scale);
+    $("#workerScaleVisual").classList.toggle("unstable", scale.connected && !scale.stable);
+    $("#workerScaleVisual").classList.toggle("offline", !scale.connected);
+    paintPill($("#workerConnection"), scale.connected);
+    const bluetooth = scaleHub.driver === bluetoothScale;
+    $("#scaleSourceNote").textContent = bluetooth ? (scale.deviceName ? `ميزان Bluetooth: ${scale.deviceName}` : "ميزان Bluetooth غير مربوط") : "قراءة محاكية وليست جهازًا حقيقيًا";
+    $("#scaleConnect").textContent = bluetooth && scale.connected ? "فصل الميزان" : "ربط الميزان";
+
+    // Simulator screen: always the simulator itself.
+    const sim = simulator.state;
+    $("#simWeight").textContent = readingFor(sim);
+    $("#rangeValue").textContent = `${sim.weight.toFixed(3)} كغ`;
+    $("#weightRange").value = String(sim.weight);
+    const percentage = Math.min(100, Math.max(0, (sim.weight / MAX_SCALE_KG) * 100));
     $("#weightRange").style.background = `linear-gradient(to left, #0d9488 ${percentage}%, #d8e0df ${percentage}%)`;
-
-    const statusText = !scale.connected ? "لا توجد إشارة" : scale.stable ? "قراءة مستقرة" : "القراءة تتحرك";
-    $("#weightStatus").textContent = statusText;
-    $("#simStateLabel").textContent = !scale.connected ? "OFFLINE" : scale.stable ? "STABLE" : "MOVING";
-
-    [$("#workerScaleVisual"), $("#simDevice")].forEach((element) => {
-      element.classList.toggle("unstable", scale.connected && !scale.stable);
-      element.classList.toggle("offline", !scale.connected);
-    });
-
-    const workerPill = $("#workerConnection");
-    const simulatorPill = $("#simConnectionPill");
-    [workerPill, simulatorPill].forEach((pill) => {
-      pill.classList.toggle("online", scale.connected);
-      pill.classList.toggle("offline", !scale.connected);
-      pill.innerHTML = `<span class="pulse-dot" aria-hidden="true"></span>${scale.connected ? "متصل" : "غير متصل"}`;
-    });
-
-    $("#connectionToggle").classList.toggle("active", scale.connected);
-    $("#connectionToggle").setAttribute("aria-checked", String(scale.connected));
-    $("#stabilityToggle").classList.toggle("active", scale.stable);
-    $("#stabilityToggle").setAttribute("aria-checked", String(scale.stable));
-    $("#foodLoad").classList.toggle("empty", scale.weight < 0.02);
-    $("#sendToWorkerButton").disabled = !scale.connected || scale.weight < 0.02;
+    $("#simStateLabel").textContent = !sim.connected ? "OFFLINE" : sim.stable ? "STABLE" : "MOVING";
+    $("#simDevice").classList.toggle("unstable", sim.connected && !sim.stable);
+    $("#simDevice").classList.toggle("offline", !sim.connected);
+    paintPill($("#simConnectionPill"), sim.connected);
+    $("#connectionToggle").classList.toggle("active", sim.connected);
+    $("#connectionToggle").setAttribute("aria-checked", String(sim.connected));
+    $("#stabilityToggle").classList.toggle("active", sim.stable);
+    $("#stabilityToggle").setAttribute("aria-checked", String(sim.stable));
+    $("#foodLoad").classList.toggle("empty", sim.weight < 0.02);
+    $("#sendToWorkerButton").disabled = !sim.connected || sim.weight < 0.02;
 
     updateCostPreview();
   }
@@ -412,10 +417,17 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     $("#previewWeight").textContent = `${weight.toFixed(3)} كغ`;
     $("#previewCost").textContent = `${integerFormatter.format(Math.round(weight * food.unitCost))} دج`;
 
-    const canRecord = !!$('#foodPicker').querySelector('input:checked') && !submitting && (account || demo) && weight>=0.02 && weight<=20 && (inputMode==='manual'||(scale.connected && scale.stable));
+    const scaleReady = scale.connected && scale.stable && !scale.fault && !awaitingUnload;
+    const canRecord = !!$('#foodPicker').querySelector('input:checked') && !submitting && (account || demo) && weight>=0.02 && weight<=MAX_SCALE_KG && (inputMode==='manual'||scaleReady);
     $("#recordButton").disabled = !canRecord;
     $("#recordHint").textContent = inputMode==='manual' ? 'أدخل الوزن الصافي من ميزانك. لن يُرسل السجل دون تأكيدك.' : !scale.connected
-      ? "أعد اتصال الميزان من شاشة المحاكي قبل التسجيل."
+      ? (inputMode==='bluetooth' ? "اضغط «ربط الميزان» من خيارات الميزان، وتأكد أن الميزان قيد التشغيل وقريب." : "أعد اتصال الميزان من شاشة المحاكي قبل التسجيل.")
+      : scale.fault === 'overload'
+        ? "الحمولة أكبر من سعة الميزان. خفّف الوعاء."
+      : scale.fault
+        ? "الميزان يبلغ عن خطأ في الحسّاس. أعد تشغيله."
+      : awaitingUnload
+        ? "حُفظ القياس السابق. ارفع الوعاء عن الميزان ثم ضع الحمولة التالية."
       : !scale.stable
         ? "انتظر حتى تصبح القراءة مستقرة."
         : scale.weight < 0.02
@@ -452,10 +464,10 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     event.preventDefault();
     if (submitting || (!account && !demo)) return;
     if (inputMode!=='manual' && !scale.connected) {
-      showToast("الميزان غير متصل", "فعّل الاتصال من شاشة المحاكي ثم حاول مجددًا.", true);
+      showToast("الميزان غير متصل", inputMode==='bluetooth' ? "اربط الميزان من خيارات الميزان ثم حاول مجددًا." : "فعّل الاتصال من شاشة المحاكي ثم حاول مجددًا.", true);
       return;
     }
-    if (inputMode!=='manual' && !scale.stable) {
+    if (inputMode!=='manual' && (!scale.stable || scale.fault || awaitingUnload)) {
       showToast("القراءة غير مستقرة", "انتظر لحظة حتى تثبت الحمولة.", true);
       return;
     }
@@ -481,7 +493,7 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
       weight,
       unitCost,
       cost: Math.round(weight * unitCost),
-      source: inputMode,
+      source: SOURCE_FOR_MODE[inputMode],
       note: $('#recordNote').value.trim()
     };
 
@@ -495,6 +507,7 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
         pending=await queueList(account.id);
         mergeRecords(records,pending);
       }
+      if(inputMode!=='manual')awaitingUnload=true;
       if(scaleHub.driver===simulator)simulator.setLoad(0);manualWeight=0;$('#manualWeight').value='';delete $('#manualWeight').dataset.keypadDraft;$('#recordNote').value='';
       renderWorkerRecent();renderDashboard();renderNetwork();
       setWorkerStep(1);
@@ -546,7 +559,7 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     const end=new Date(today+'T00:00:00+01:00');
     if(previous) end.setUTCDate(end.getUTCDate()-period);
     const start=new Date(end);start.setUTCDate(start.getUTCDate()-(period-1));
-    return filterRecords(records,{start:dayKey(start),end:dayKey(end),source:demo?'':'manual'});
+    return filterRecords(records,{start:dayKey(start),end:dayKey(end),source:demo?'':'measured'});
   }
 
   function sum(list, getter) {
@@ -591,7 +604,7 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
       bucketEnd.setUTCDate(bucketEnd.getUTCDate() + Math.min(bucketDays, period - offset));
       const weight = sum(records.filter((record) => {
         const time = new Date(record.timestamp);
-        return time >= bucketStart && time < bucketEnd && (demo || record.source==='manual');
+        return time >= bucketStart && time < bucketEnd && (demo || MEASURED_SOURCES.includes(record.source));
       }), (record) => Number(record.weight));
       const label = period === 1
         ? "اليوم"
@@ -783,8 +796,23 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
 
     $("#foodPicker").addEventListener("change", updateCostPreview);
     $("#wasteForm").addEventListener("submit", handleRecord);
+    if (!isBluetoothSupported()) {
+      const option = $('#inputMode').querySelector('option[value="bluetooth"]');
+      option.disabled = true;
+      option.textContent += ' — غير مدعوم في هذا المتصفح (استخدم Chrome على أندرويد)';
+    }
+    $("#scaleConnect").addEventListener("click", async () => {
+      const button = $("#scaleConnect");
+      button.disabled = true;
+      try {
+        if (bluetoothScale.state.connected) { await bluetoothScale.disconnect(); addEvent("فصل الميزان", "أوقف العامل اتصال Bluetooth", "warning"); }
+        else { await bluetoothScale.connect(); addEvent("اتصال الميزان", bluetoothScale.state.deviceName ?? "ميزان Bluetooth"); showToast("تم ربط الميزان", "ضع الحمولة وانتظر القراءة المستقرة."); }
+      } catch (error) {
+        if (error?.name !== 'NotFoundError') showToast("تعذر ربط الميزان", "تأكد أن الميزان قيد التشغيل وقريب وأن Bluetooth مفعّل في التابلت.", true);
+      } finally { button.disabled = false; }
+    });
     $("#tareButton").addEventListener("click", async () => {
-      await scaleHub.tare();
+      try { await scaleHub.tare(); } catch { showToast("تعذر التصفير", "تأكد أن الميزان متصل ثم أعد المحاولة.", true); return; }
       addEvent("تصفير الميزان", "أصبحت القراءة 0.000 كغ");
       showToast("تم تصفير الميزان", "الميزان جاهز لحمولة جديدة.");
     });
@@ -968,7 +996,7 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     $('#storageLabel').textContent=demo?'محلي على هذا الجهاز':'تخزين مركزي / مطبخك';
     $('#systemStorage').textContent=demo?'تجريبي محلي، لا يُرسل للخادم':'D1 مركزي، مع قائمة إرسال مؤقتة على الجهاز';
     $('#resetDemoButton').hidden=!demo;
-    $('#reportSource').value=demo?'':'manual';
+    $('#reportSource').value=demo?'':'measured';
     applySettings();setInputMode();renderWorkerRecent();renderDashboard();renderNetwork();
     $('#devicePanel').hidden=demo||stationOnly;
     services=[];if(!stationOnly){loadServices();if(!demo)loadDevices();}setWorkerStep(1);switchView(location.pathname==='/kitchen'?'dashboard':'worker');
@@ -986,6 +1014,11 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
   }
   function setInputMode() {
     inputMode=$('#inputMode').value;
+    const driver = inputMode==='bluetooth' ? bluetoothScale : simulator;
+    if (scaleHub.driver !== driver) scaleHub.use(driver);
+    $('#scaleConnect').hidden=inputMode!=='bluetooth';
+    try { if (inputMode==='bluetooth') localStorage.setItem(INPUT_MODE_KEY, 'bluetooth'); else localStorage.removeItem(INPUT_MODE_KEY); } catch { /* Preference only. */ }
+    if (inputMode==='bluetooth' && !scale.connected) void bluetoothScale.restore().catch(() => false);
     $('#manualField').hidden=inputMode!=='manual';
     $('#workerScaleVisual').hidden=inputMode==='manual';
     $('#workerConnection').hidden=inputMode==='manual';
@@ -1045,7 +1078,7 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
   function rowsHtml(rows) {
     if(!rows.length) return '<tr><td colspan="8" class="empty-state">لا توجد سجلات مطابقة. غيّر الفترة أو المصدر أو أضف تسجيلًا.</td></tr>';
     const pendingIds=new Set(pending.map(r=>r.id));
-    return rows.map(r=>`<tr><td>${escapeHtml(dateFormatter.format(new Date(r.timestamp)))}</td><td>${escapeHtml((FOODS[r.food]?.label??r.food))}</td><td>${STAGES[r.stage].label}</td><td>${REASONS[r.reason].label}</td><td>${r.weight.toFixed(3)}</td><td>${r.cost}</td><td>${r.source==='manual'?'يدوي':'محاكي'} / ${demo?'تجريبي':pendingIds.has(r.id)?'معلق':'مؤكد'}</td><td class="note-cell">${escapeHtml(r.note)}</td></tr>`).join('');
+    return rows.map(r=>`<tr><td>${escapeHtml(dateFormatter.format(new Date(r.timestamp)))}</td><td>${escapeHtml((FOODS[r.food]?.label??r.food))}</td><td>${STAGES[r.stage].label}</td><td>${REASONS[r.reason].label}</td><td>${r.weight.toFixed(3)}</td><td>${r.cost}</td><td>${SOURCE_LABELS[r.source]??escapeHtml(r.source)} / ${demo?'تجريبي':pendingIds.has(r.id)?'معلق':'مؤكد'}</td><td class="note-cell">${escapeHtml(r.note)}</td></tr>`).join('');
   }
   function download(name,content,type) {
     const url=URL.createObjectURL(new Blob([content],{type}));
@@ -1065,7 +1098,8 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
     if(stationOnly){
 
       $('#loginTitle').textContent='تشغيل محطة العامل';
-      $('#inputMode').value='manual';
+      let saved=null; try { saved=localStorage.getItem(INPUT_MODE_KEY); } catch { /* No preference. */ }
+      $('#inputMode').value=saved==='bluetooth'&&isBluetoothSupported()?'bluetooth':'manual';
     }
     $('#stationFullscreen').hidden=!stationOnly||!document.fullscreenEnabled;
     $('#stationFullscreen').addEventListener('click',async()=>{
@@ -1115,11 +1149,15 @@ import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
   function initialize() {
     initializeForm();
     bindEvents();
-    scaleHub.subscribe((state, reason) => {
+    const followScale = (state, reason) => {
       scale = state;
+      if (awaitingUnload && (state.weight < 0.02 || reason === 'driver')) awaitingUnload = false;
       renderScale();
       if (reason === 'settled') addEvent("قراءة مستقرة", `${state.weight.toFixed(3)} كغ جاهزة للتسجيل`);
-    });
+    };
+    scaleHub.subscribe(followScale);
+    // The simulator screen stays live even while the Bluetooth scale feeds the worker screen.
+    simulator.subscribe(() => { if (scaleHub.driver !== simulator) renderScale(); });
     renderScale();
     renderWorkerRecent();
     renderDashboard();
