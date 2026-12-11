@@ -1,5 +1,6 @@
 import {defaultCatalog,validateService,serviceMetrics,defaultSettings,validateSettings,validateRecord,escapeHtml,dayKey,filterRecords,csvText} from './domain.js';
 import {queueList,queueWrite,queueRemove} from './outbox.js';
+import {createScale,createSimulatorDriver,MAX_SCALE_KG} from './scale.js';
 (() => {
   "use strict";
   let kitchen=null;
@@ -65,12 +66,10 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
     second: "2-digit"
   });
 
-  const scale = {
-    weight: DEFAULT_WEIGHT,
-    connected: true,
-    stable: true,
-    displayWeight: DEFAULT_WEIGHT
-  };
+  // The simulator is the only driver for now; a hardware driver plugs in through scaleHub.use().
+  const simulator = createSimulatorDriver({ initialWeight: DEFAULT_WEIGHT });
+  const scaleHub = createScale(simulator);
+  let scale = scaleHub.state;
 
   let records = [];
   let account = null, demo = false, pending = [], syncing = false, submitting = false;
@@ -79,7 +78,6 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
   let lastLoadError=false, authAttempt=0;
   let dashboardPeriod = 7;
   let toastTimer;
-  let settleTimer;
   const events = [];
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -375,7 +373,7 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
     $("#simWeight").textContent = weightText;
     $("#rangeValue").textContent = `${scale.weight.toFixed(3)} كغ`;
     $("#weightRange").value = String(scale.weight);
-    const percentage = Math.min(100, Math.max(0, (scale.weight / 20) * 100));
+    const percentage = Math.min(100, Math.max(0, (scale.weight / MAX_SCALE_KG) * 100));
     $("#weightRange").style.background = `linear-gradient(to left, #0d9488 ${percentage}%, #d8e0df ${percentage}%)`;
 
     const statusText = !scale.connected ? "لا توجد إشارة" : scale.stable ? "قراءة مستقرة" : "القراءة تتحرك";
@@ -423,25 +421,6 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
         : scale.weight < 0.02
           ? "ضع الحمولة على الميزان أو استخدم المحاكي."
           : "اختر الصنف والسبب، ثم أكد القراءة المستقرة.";
-  }
-
-  function setWeight(value, options = {}) {
-    const next = Math.min(20, Math.max(0, Number(value) || 0));
-    scale.weight = Number(next.toFixed(3));
-    scale.displayWeight = scale.weight;
-    renderScale();
-
-    if (options.settle) {
-      clearTimeout(settleTimer);
-      scale.stable = false;
-      renderScale();
-      settleTimer = setTimeout(() => {
-        scale.stable = true;
-        scale.displayWeight = scale.weight;
-        renderScale();
-        addEvent("قراءة مستقرة", `${scale.weight.toFixed(3)} كغ جاهزة للتسجيل`);
-      }, 620);
-    }
   }
 
   function showToast(title, message, isError = false) {
@@ -516,7 +495,7 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
         pending=await queueList(account.id);
         mergeRecords(records,pending);
       }
-      setWeight(0);manualWeight=0;$('#manualWeight').value='';delete $('#manualWeight').dataset.keypadDraft;$('#recordNote').value='';
+      if(scaleHub.driver===simulator)simulator.setLoad(0);manualWeight=0;$('#manualWeight').value='';delete $('#manualWeight').dataset.keypadDraft;$('#recordNote').value='';
       renderWorkerRecent();renderDashboard();renderNetwork();
       setWorkerStep(1);
       addEvent('حفظ التسجيل',`${FOODS[food].label} — ${weight.toFixed(3)} كغ`);
@@ -776,7 +755,7 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
     saveRecords();
     renderWorkerRecent();
     renderDashboard();
-    setWeight(DEFAULT_WEIGHT);
+    simulator.setLoad(DEFAULT_WEIGHT);
     addEvent("استعادة البيانات", "تمت إعادة النموذج إلى حالته التجريبية");
     showToast("تمت الاستعادة", "أعيدت البيانات والقراءة التجريبية بنجاح.");
   }
@@ -804,35 +783,33 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
 
     $("#foodPicker").addEventListener("change", updateCostPreview);
     $("#wasteForm").addEventListener("submit", handleRecord);
-    $("#tareButton").addEventListener("click", () => {
-      setWeight(0);
+    $("#tareButton").addEventListener("click", async () => {
+      await scaleHub.tare();
       addEvent("تصفير الميزان", "أصبحت القراءة 0.000 كغ");
       showToast("تم تصفير الميزان", "الميزان جاهز لحمولة جديدة.");
     });
 
-    $("#weightRange").addEventListener("input", (event) => setWeight(event.target.value));
+    $("#weightRange").addEventListener("input", (event) => simulator.setLoad(event.target.value));
     $("#weightRange").addEventListener("change", (event) => {
-      setWeight(event.target.value, { settle: true });
+      simulator.setLoad(event.target.value, { settle: true });
       addEvent("تغيرت الحمولة", `الهدف ${Number(event.target.value).toFixed(3)} كغ`, "warning");
     });
 
     $$('[data-add-weight]').forEach((button) => {
       button.addEventListener("click", () => {
-        setWeight(scale.weight + Number(button.dataset.addWeight), { settle: true });
+        simulator.setLoad(simulator.state.weight + Number(button.dataset.addWeight), { settle: true });
         addEvent("أضيفت حمولة", `+${Number(button.dataset.addWeight).toFixed(2)} كغ`, "warning");
       });
     });
     $$('[data-set-weight]').forEach((button) => {
       button.addEventListener("click", () => {
-        setWeight(Number(button.dataset.setWeight));
+        simulator.setLoad(Number(button.dataset.setWeight));
         addEvent("أزيلت الحمولة", "عادت القراءة إلى الصفر");
       });
     });
 
-    $("#connectionToggle").addEventListener("click", () => {
-      scale.connected = !scale.connected;
-      scale.displayWeight = scale.weight;
-      renderScale();
+    $("#connectionToggle").addEventListener("click", async () => {
+      await (simulator.state.connected ? simulator.disconnect() : simulator.connect());
       addEvent(
         scale.connected ? "اتصال الجهاز" : "انقطاع الاتصال",
         scale.connected ? "تمت استعادة تدفق القراءات" : "توقفت البيانات من الميزان",
@@ -841,9 +818,7 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
     });
 
     $("#stabilityToggle").addEventListener("click", () => {
-      scale.stable = !scale.stable;
-      scale.displayWeight = scale.weight;
-      renderScale();
+      simulator.setStable(!simulator.state.stable);
       addEvent(
         scale.stable ? "قراءة مستقرة" : "اهتزاز الحمولة",
         scale.stable ? `${scale.weight.toFixed(3)} كغ جاهزة للتسجيل` : "القيمة تتغير مؤقتًا",
@@ -853,9 +828,7 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
 
     $("#sendToWorkerButton").addEventListener("click", () => {
       if (!scale.connected || scale.weight < 0.02) return;
-      scale.stable = true;
-      scale.displayWeight = scale.weight;
-      renderScale();
+      simulator.setStable(true);
       $('#inputMode').value='simulator';setInputMode();
       addEvent("إرسال القراءة", `${scale.weight.toFixed(3)} كغ إلى تطبيق العامل`);
       switchView("worker");
@@ -1142,6 +1115,11 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
   function initialize() {
     initializeForm();
     bindEvents();
+    scaleHub.subscribe((state, reason) => {
+      scale = state;
+      renderScale();
+      if (reason === 'settled') addEvent("قراءة مستقرة", `${state.weight.toFixed(3)} كغ جاهزة للتسجيل`);
+    });
     renderScale();
     renderWorkerRecent();
     renderDashboard();
@@ -1150,13 +1128,6 @@ import {queueList,queueWrite,queueRemove} from './outbox.js';
     addEvent("قراءة مستقرة", `${DEFAULT_WEIGHT.toFixed(3)} كغ جاهزة للتسجيل`);
     updateClock();
     setInterval(updateClock, 1000);
-    setInterval(() => {
-      if (scale.connected && !scale.stable) {
-        const jitter = (Math.random() - 0.5) * 0.045;
-        scale.displayWeight = Math.max(0, scale.weight + jitter);
-        renderScale();
-      }
-    }, 380);
   }
 
   initialize();
