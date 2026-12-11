@@ -13,6 +13,7 @@ export const records = sqliteTable('waste_records', {
   cost: integer('cost').notNull(),
   source: text('source').notNull(),
   deviceId: text('device_id'),
+  scaleId: text('scale_id'),
   note: text('note').notNull().default(''),
 }, table => [primaryKey({columns:[table.owner, table.id]}), index('idx_waste_owner_time').on(table.owner, table.timestamp)]);
 
@@ -51,4 +52,5 @@ export const devices = sqliteTable('kitchen_devices',{
  pairHash:text('pair_hash').notNull().unique(),pairExpires:integer('pair_expires').notNull(),
  tokenHash:text('token_hash').unique(),status:text('status').notNull().default('pending'),
  createdAt:text('created_at').notNull(),lastSeen:text('last_seen'),lastSync:text('last_sync'),
+ lastScale:text('last_scale'),lastScaleAt:text('last_scale_at'),
 });

@@ -44,3 +44,10 @@ test('scale is a measured source alongside manual; simulator is not', async () =
   const totals=[{date:'2026-01-04',meal:'lunch',meals:10,productionKg:100,revision:1}];
   assert.equal(serviceMetrics(rows,totals).waste,6.5);
 });
+test('scale id is validated and kept only for scale readings', async () => {
+  const {validateRecord}=await import('../dist/domain.js');
+  assert.equal(validateRecord({...record,source:'scale',scaleId:'Mawazin-A1B2'}).scaleId,'Mawazin-A1B2');
+  assert.equal(validateRecord({...record,source:'scale'}).scaleId,null);
+  assert.equal(validateRecord({...record,source:'manual',scaleId:'Mawazin-A1B2'}).scaleId,null);
+  for(const bad of ['', 'has space', 'x'.repeat(33), '<b>', 42]) assert.throws(()=>validateRecord({...record,source:'scale',scaleId:bad}),/الميزان/);
+});

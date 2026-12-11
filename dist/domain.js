@@ -35,14 +35,18 @@ export function validateRecord(input, settings=defaultSettings) {
   const time = new Date(input.timestamp).getTime();
   if (!Number.isFinite(time) || time>Date.now()+300000 || time<Date.UTC(2020,0,1)) throw new Error('التاريخ غير صالح');
   if (input.note!==undefined && (typeof input.note!=='string' || input.note.length>300)) throw new Error('الملاحظة طويلة');
+  // Bluetooth name of the scale, kept only for scale readings; the browser may not expose a name.
+  const scaleId=input.source==='scale' && input.scaleId!=null ? input.scaleId : null;
+  if (scaleId!==null && (typeof scaleId!=='string' || !SCALE_ID.test(scaleId))) throw new Error('معرف الميزان غير صالح');
   const weight=Math.round(input.weight*1000)/1000;
   const unitCost=settings.unitPrices[input.food];
-  return {id:input.id,timestamp:new Date(time).toISOString(),food:input.food,stage:input.stage,reason:input.reason,meal:input.meal,source:input.source,weight,unitCost,cost:Math.round(weight*unitCost),note:input.note??''};
+  return {id:input.id,timestamp:new Date(time).toISOString(),food:input.food,stage:input.stage,reason:input.reason,meal:input.meal,source:input.source,scaleId,weight,unitCost,cost:Math.round(weight*unitCost),note:input.note??''};
 }
 // manual: typed from any scale; scale: read from a paired Mawazin scale; simulator: test data.
 // The device declares the source; the server cannot prove a weight came from hardware.
 export const SOURCES=['manual','scale','simulator'];
 export const MEASURED_SOURCES=['manual','scale'];
+export const SCALE_ID=/^[A-Za-z0-9_-]{1,32}$/;
 const sourceMatches=(source,filter)=>!filter || (filter==='measured'?MEASURED_SOURCES.includes(source):source===filter);
 export function filterRecords(rows, filters={}) {
   return rows.filter(row => {

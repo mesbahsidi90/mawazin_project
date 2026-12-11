@@ -1,4 +1,4 @@
-import {MEASURED_SOURCES,defaultCatalog,validateService,serviceMetrics,defaultSettings,validateSettings,validateRecord,escapeHtml,dayKey,filterRecords,csvText} from './domain.js';
+import {SCALE_ID,MEASURED_SOURCES,defaultCatalog,validateService,serviceMetrics,defaultSettings,validateSettings,validateRecord,escapeHtml,dayKey,filterRecords,csvText} from './domain.js';
 import {queueList,queueWrite,queueRemove} from './outbox.js';
 import {createScale,createSimulatorDriver,createBluetoothDriver,isBluetoothSupported,MAX_SCALE_KG} from './scale.js';
 (() => {
@@ -494,6 +494,8 @@ import {createScale,createSimulatorDriver,createBluetoothDriver,isBluetoothSuppo
       unitCost,
       cost: Math.round(weight * unitCost),
       source: SOURCE_FOR_MODE[inputMode],
+      // A name the server would reject must never block the record from syncing.
+      scaleId: inputMode==='bluetooth' && SCALE_ID.test(scale.deviceName ?? '') ? scale.deviceName : null,
       note: $('#recordNote').value.trim()
     };
 
@@ -941,7 +943,7 @@ import {createScale,createSimulatorDriver,createBluetoothDriver,isBluetoothSuppo
       for(const device of result.devices){
         const row=document.createElement('div'),info=document.createElement('span'),button=document.createElement('button');row.className='device-row';
         const state=device.status==='active'?'مرتبط':device.status==='revoked'?'ملغى':device.pair_expires<Date.now()?'انتهى رمز الربط':'بانتظار الربط';
-        info.textContent=device.name+' · '+state+' · آخر اتصال: '+(device.last_seen?dateFormatter.format(new Date(device.last_seen)):'لم يتصل')+' · آخر إرسال: '+(device.last_sync?dateFormatter.format(new Date(device.last_sync)):'لم يرسل');
+        info.textContent=device.name+' · '+state+' · آخر اتصال: '+(device.last_seen?dateFormatter.format(new Date(device.last_seen)):'لم يتصل')+' · آخر إرسال: '+(device.last_sync?dateFormatter.format(new Date(device.last_sync)):'لم يرسل')+' · الميزان: '+(device.last_scale?device.last_scale+' (آخر قياس '+dateFormatter.format(new Date(device.last_scale_at))+')':'لم يُستخدم ميزان Bluetooth');
         button.textContent='إلغاء الجهاز';button.className='button ghost';button.disabled=device.status==='revoked';
         button.onclick=async()=>{if(!confirm('إلغاء وصول '+device.name+'؟ التسجيلات غير المرسلة ستبقى على الجهاز ولن تُرسل بعد الإلغاء.'))return;button.disabled=true;try{await api('/api/devices/'+device.id,{method:'DELETE'});await loadDevices();}catch(error){$('#deviceStatus').textContent=error.message;button.disabled=false;}};
         row.append(info,button);$('#deviceList').append(row);
@@ -1078,7 +1080,7 @@ import {createScale,createSimulatorDriver,createBluetoothDriver,isBluetoothSuppo
   function rowsHtml(rows) {
     if(!rows.length) return '<tr><td colspan="8" class="empty-state">لا توجد سجلات مطابقة. غيّر الفترة أو المصدر أو أضف تسجيلًا.</td></tr>';
     const pendingIds=new Set(pending.map(r=>r.id));
-    return rows.map(r=>`<tr><td>${escapeHtml(dateFormatter.format(new Date(r.timestamp)))}</td><td>${escapeHtml((FOODS[r.food]?.label??r.food))}</td><td>${STAGES[r.stage].label}</td><td>${REASONS[r.reason].label}</td><td>${r.weight.toFixed(3)}</td><td>${r.cost}</td><td>${SOURCE_LABELS[r.source]??escapeHtml(r.source)} / ${demo?'تجريبي':pendingIds.has(r.id)?'معلق':'مؤكد'}</td><td class="note-cell">${escapeHtml(r.note)}</td></tr>`).join('');
+    return rows.map(r=>`<tr><td>${escapeHtml(dateFormatter.format(new Date(r.timestamp)))}</td><td>${escapeHtml((FOODS[r.food]?.label??r.food))}</td><td>${STAGES[r.stage].label}</td><td>${REASONS[r.reason].label}</td><td>${r.weight.toFixed(3)}</td><td>${r.cost}</td><td>${SOURCE_LABELS[r.source]??escapeHtml(r.source)}${r.scaleId?' '+escapeHtml(r.scaleId):''} / ${demo?'تجريبي':pendingIds.has(r.id)?'معلق':'مؤكد'}</td><td class="note-cell">${escapeHtml(r.note)}</td></tr>`).join('');
   }
   function download(name,content,type) {
     const url=URL.createObjectURL(new Blob([content],{type}));
@@ -1089,8 +1091,8 @@ import {createScale,createSimulatorDriver,createBluetoothDriver,isBluetoothSuppo
     renderReport();if($('#reportError').textContent) return;
     const pendingIds=new Set(pending.map(r=>r.id));
     download('mawazin-report-'+dayKey(new Date())+'.csv',csvText([
-      ['التاريخ بتوقيت الجزائر','الصنف','المرحلة','السبب','الوزن كغ','السعر دج/كغ','التكلفة دج','المصدر','الحفظ','ملاحظة'],
-      ...reportFiltered.map(r=>[dateFormatter.format(new Date(r.timestamp)),(FOODS[r.food]?.label??r.food),STAGES[r.stage].label,REASONS[r.reason].label,r.weight,r.unitCost,r.cost,r.source,demo?'demo':pendingIds.has(r.id)?'pending':'confirmed',r.note])
+      ['التاريخ بتوقيت الجزائر','الصنف','المرحلة','السبب','الوزن كغ','السعر دج/كغ','التكلفة دج','المصدر','الميزان','الحفظ','ملاحظة'],
+      ...reportFiltered.map(r=>[dateFormatter.format(new Date(r.timestamp)),(FOODS[r.food]?.label??r.food),STAGES[r.stage].label,REASONS[r.reason].label,r.weight,r.unitCost,r.cost,r.source,r.scaleId??'',demo?'demo':pendingIds.has(r.id)?'pending':'confirmed',r.note])
     ]),'text/csv;charset=utf-8');
   }
   function initializeEnhancements() {

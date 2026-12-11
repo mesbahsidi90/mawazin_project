@@ -88,19 +88,21 @@ export function createWorker(assets={}) {
         if(!Number.isSafeInteger(cursor)||cursor<0) return json({error:'مؤشر غير صالح'},400);
         const result=await db.prepare('SELECT rowid AS cursor, * FROM waste_records WHERE owner = ? AND rowid > ?'+(deviceId?' AND device_id = ?':'')+' ORDER BY rowid LIMIT 500').bind(...(deviceId?[owner,cursor,deviceId]:[owner,cursor])).all();
         const rows=result.results??[];
-        return json({records:rows.map(r=>({id:r.id,timestamp:r.timestamp,food:r.food,stage:r.stage,reason:r.reason,meal:r.meal,weight:r.grams/1000,unitCost:r.unit_cost,cost:r.cost,source:r.source,note:r.note})),nextCursor:rows.length===500?rows.at(-1).cursor:null});
+        return json({records:rows.map(r=>({id:r.id,timestamp:r.timestamp,food:r.food,stage:r.stage,reason:r.reason,meal:r.meal,weight:r.grams/1000,unitCost:r.unit_cost,cost:r.cost,source:r.source,scaleId:r.scale_id??null,note:r.note})),nextCursor:rows.length===500?rows.at(-1).cursor:null});
       }
       if(url.pathname==='/api/records' && request.method==='POST') {
         const input=await bodyOf(request);
         const {settings}=await getSettings(db,owner);
         const r=validateRecord(input,settings);
         // Unique owner/id makes retry safe, including a lost successful response.
-        await db.prepare('INSERT INTO waste_records (owner,id,timestamp,food,stage,reason,meal,grams,unit_cost,cost,source,note,device_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,id) DO NOTHING')
-          .bind(owner,r.id,r.timestamp,r.food,r.stage,r.reason,r.meal,Math.round(r.weight*1000),r.unitCost,r.cost,r.source,r.note,deviceId||null).run();
+        await db.prepare('INSERT INTO waste_records (owner,id,timestamp,food,stage,reason,meal,grams,unit_cost,cost,source,note,device_id,scale_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,id) DO NOTHING')
+          .bind(owner,r.id,r.timestamp,r.food,r.stage,r.reason,r.meal,Math.round(r.weight*1000),r.unitCost,r.cost,r.source,r.note,deviceId||null,r.scaleId).run();
         const saved=await db.prepare('SELECT * FROM waste_records WHERE owner = ? AND id = ?').bind(owner,r.id).first();
         if(deviceId&&saved.device_id!==deviceId)return json({error:'معرف التسجيل مستخدم'},409);
         if(deviceId)await db.prepare('UPDATE kitchen_devices SET last_sync=? WHERE id=?').bind(new Date().toISOString(),deviceId).run();
-        return json({record:{id:saved.id,timestamp:saved.timestamp,food:saved.food,stage:saved.stage,reason:saved.reason,meal:saved.meal,weight:saved.grams/1000,unitCost:saved.unit_cost,cost:saved.cost,source:saved.source,note:saved.note}});
+        // Remember which scale this tablet used last; a retried or older record never moves it backwards.
+        if(deviceId&&saved.scale_id)await db.prepare('UPDATE kitchen_devices SET last_scale=?,last_scale_at=? WHERE id=? AND (last_scale_at IS NULL OR last_scale_at<=?)').bind(saved.scale_id,saved.timestamp,deviceId,saved.timestamp).run();
+        return json({record:{id:saved.id,timestamp:saved.timestamp,food:saved.food,stage:saved.stage,reason:saved.reason,meal:saved.meal,weight:saved.grams/1000,unitCost:saved.unit_cost,cost:saved.cost,source:saved.source,scaleId:saved.scale_id??null,note:saved.note}});
       }
       return json({error:'المسار غير موجود'},404);
     } catch(error) {
